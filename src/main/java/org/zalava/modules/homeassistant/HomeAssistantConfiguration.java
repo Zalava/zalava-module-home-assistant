@@ -1,7 +1,12 @@
 package org.zalava.modules.homeassistant;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.util.HexFormat;
+import java.util.Locale;
 import java.util.Map;
 
 /** Validated scoped configuration for one Home Assistant provider instance. */
@@ -27,6 +32,23 @@ record HomeAssistantConfiguration(
         Duration.ofSeconds(timeoutSeconds),
         Duration.ofSeconds(timeoutSeconds),
         maxResponseBytes);
+  }
+
+  /** Stable identity of the origin actually contacted by the client, with no URL credentials. */
+  String instanceScope() {
+    String scheme = baseUrl.getScheme().toLowerCase(Locale.ROOT);
+    String host = baseUrl.getHost().toLowerCase(Locale.ROOT);
+    int port = baseUrl.getPort() == -1 ? (scheme.equals("https") ? 443 : 80) : baseUrl.getPort();
+    String origin = scheme + "\n" + host + "\n" + port;
+    try {
+      return "sha256:"
+          + HexFormat.of()
+              .formatHex(
+                  MessageDigest.getInstance("SHA-256")
+                      .digest(origin.getBytes(StandardCharsets.UTF_8)));
+    } catch (NoSuchAlgorithmException unavailable) {
+      throw new IllegalStateException("SHA-256 is unavailable", unavailable);
+    }
   }
 
   static String requiredText(Map<String, Object> configuration, String key) {

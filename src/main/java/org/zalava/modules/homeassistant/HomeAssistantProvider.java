@@ -23,9 +23,11 @@ final class HomeAssistantProvider implements ZalavaProvider {
   private static final int MAX_ENTITIES = 500;
 
   private final HomeAssistantClient client;
+  private final String instanceScope;
 
-  HomeAssistantProvider(HomeAssistantClient client) {
+  HomeAssistantProvider(HomeAssistantClient client, String instanceScope) {
     this.client = client;
+    this.instanceScope = instanceScope;
   }
 
   @Override
@@ -39,7 +41,7 @@ final class HomeAssistantProvider implements ZalavaProvider {
         HomeAssistantZalavaModule.version(),
         ProviderCapabilities.toolsOnly(),
         List.of("home", "home-automation"),
-        Map.of());
+        Map.of("instance", instanceScope));
   }
 
   @Override

@@ -40,6 +40,6 @@ final class HomeAssistantProviderFactory implements ProviderFactory {
             configuration.connectTimeout(),
             configuration.requestTimeout(),
             configuration.maxResponseBytes());
-    return List.of(new HomeAssistantProvider(client));
+    return List.of(new HomeAssistantProvider(client, configuration.instanceScope()));
   }
 }

@@ -107,6 +107,8 @@ class HomeAssistantZalavaModuleTest {
       assertThat(provider.descriptor().providerId()).isEqualTo(PROVIDER_ID);
       assertThat(provider.descriptor().moduleId()).isEqualTo(MODULE_ID);
       assertThat(provider.descriptor().providerType()).isEqualTo("home-automation");
+      assertThat(provider.descriptor().scope()).containsOnlyKeys("instance");
+      assertThat(provider.descriptor().scope().get("instance")).matches("sha256:[0-9a-f]{64}");
       assertThat(provider.listTools().stream().map(ZalavaToolDescriptor::name))
           .containsExactly(
               "home_assistant_status",
@@ -119,6 +121,25 @@ class HomeAssistantZalavaModuleTest {
           .filteredOn(ZalavaToolDescriptor::sideEffecting)
           .extracting(ZalavaToolDescriptor::name)
           .containsExactly("home_assistant_execute_action");
+    }
+  }
+
+  @Test
+  void providerScopeTracksTheConfiguredOriginWithoutExposingUrlSecrets() {
+    try (ProviderFixture first = kit.providers(configuration("http://127.0.0.1:8123", Map.of()));
+        ProviderFixture same =
+            kit.providers(
+                configuration(
+                    "http://user:fixture-password@127.0.0.1:8123/path?token=fixture-secret",
+                    Map.of()));
+        ProviderFixture other = kit.providers(configuration("http://127.0.0.1:8124", Map.of()))) {
+      var firstScope = first.requireProvider(PROVIDER_ID).descriptor().scope();
+      var sameScope = same.requireProvider(PROVIDER_ID).descriptor().scope();
+      var otherScope = other.requireProvider(PROVIDER_ID).descriptor().scope();
+      assertThat(sameScope).isEqualTo(firstScope);
+      assertThat(otherScope).isNotEqualTo(firstScope);
+      assertThat(sameScope.toString())
+          .doesNotContain("fixture-password", "fixture-secret", "127.0.0.1");
     }
   }
 

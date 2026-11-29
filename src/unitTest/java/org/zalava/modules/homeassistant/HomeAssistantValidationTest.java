@@ -8,6 +8,27 @@ import org.junit.jupiter.api.Test;
 
 class HomeAssistantValidationTest {
   @Test
+  void instanceScopeIdentifiesTheEffectiveOriginWithoutUrlCredentials() {
+    var basic = HomeAssistantConfiguration.from(Map.of("baseUrl", "http://localhost/"));
+    var equivalent =
+        HomeAssistantConfiguration.from(
+            Map.of("baseUrl", "http://user:password@LOCALHOST:80/path?token=secret"));
+    var otherPort = HomeAssistantConfiguration.from(Map.of("baseUrl", "http://localhost:8123/"));
+    var otherHost = HomeAssistantConfiguration.from(Map.of("baseUrl", "http://127.0.0.1/"));
+    var secure = HomeAssistantConfiguration.from(Map.of("baseUrl", "https://localhost/"));
+    assertThat(basic.instanceScope()).matches("sha256:[0-9a-f]{64}");
+    assertThat(equivalent.instanceScope()).isEqualTo(basic.instanceScope());
+    assertThat(otherPort.instanceScope()).isNotEqualTo(basic.instanceScope());
+    assertThat(otherHost.instanceScope()).isNotEqualTo(basic.instanceScope());
+    assertThat(secure.instanceScope()).isNotEqualTo(basic.instanceScope());
+    assertThat(HomeAssistantConfiguration.from(Map.of("baseUrl", "http://[::1]/")).instanceScope())
+        .isEqualTo(
+            HomeAssistantConfiguration.from(Map.of("baseUrl", "http://[::1]:80/")).instanceScope());
+    assertThat(equivalent.instanceScope())
+        .doesNotContain("user", "password", "secret", "localhost");
+  }
+
+  @Test
   void rejectsIncompleteMalformedAndUnboundedConfiguration() {
     assertThat(HomeAssistantConfiguration.isConfigured(Map.of())).isFalse();
     assertThat(
