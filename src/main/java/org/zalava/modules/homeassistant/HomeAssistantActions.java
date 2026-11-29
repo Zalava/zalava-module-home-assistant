@@ -17,6 +17,24 @@ final class HomeAssistantActions {
       Set.of("domain", "action", "entityId", "serviceData", "returnResponse");
   private static final Set<String> TARGET_KEYS =
       Set.of("entity_id", "area_id", "device_id", "floor_id", "label_id", "target");
+  private static final Map<String, Set<String>> SUPPORTED_ACTIONS =
+      Map.of(
+          "light", Set.of("turn_on", "turn_off", "toggle"),
+          "switch", Set.of("turn_on", "turn_off", "toggle"),
+          "fan", Set.of("turn_on", "turn_off", "toggle", "set_percentage"),
+          "climate", Set.of("turn_on", "turn_off", "set_temperature", "set_hvac_mode"),
+          "cover", Set.of("open_cover", "close_cover", "stop_cover", "set_cover_position"),
+          "media_player",
+              Set.of(
+                  "turn_on",
+                  "turn_off",
+                  "toggle",
+                  "volume_set",
+                  "volume_up",
+                  "volume_down",
+                  "media_play",
+                  "media_pause",
+                  "media_stop"));
   private final HomeAssistantClient client;
 
   HomeAssistantActions(HomeAssistantClient client) {
@@ -59,13 +77,16 @@ final class HomeAssistantActions {
             MAPPER.convertValue(metadata, new TypeReference<Map<String, Object>>() {})));
   }
 
-  Map<String, Object> execute(JsonNode arguments) {
+  AcceptedAction execute(JsonNode arguments) {
     require(arguments != null && arguments.isObject(), "Action arguments must be an object");
     for (String key : arguments.propertyNames()) {
       require(ARGUMENTS.contains(key), "Unknown action argument");
     }
     String domain = identifier(arguments.path("domain"), "domain");
     String action = identifier(arguments.path("action"), "action");
+    require(
+        SUPPORTED_ACTIONS.getOrDefault(domain, Set.of()).contains(action),
+        "Action is outside the supported action policy");
     JsonNode data =
         arguments.has("serviceData") ? arguments.get("serviceData") : MAPPER.createObjectNode();
     require(data.isObject(), "serviceData must be an object");
@@ -79,14 +100,12 @@ final class HomeAssistantActions {
       require(arguments.get("returnResponse").isBoolean(), "returnResponse must be a boolean");
       returnResponse = arguments.get("returnResponse").asBoolean();
     }
-    String entity = null;
-    if (arguments.has("entityId")) {
-      JsonNode value = arguments.get("entityId");
-      require(
-          value.isString() && value.asString().matches("[a-z0-9_]{1,128}\\.[a-z0-9_]{1,128}"),
-          "entityId must be one explicit entity ID");
-      entity = value.asString();
-    }
+    JsonNode target = arguments.path("entityId");
+    require(
+        target.isString() && target.asString().matches("[a-z0-9_]{1,128}\\.[a-z0-9_]{1,128}"),
+        "Action requires one explicit entityId");
+    String entity = target.asString();
+    require(entity.startsWith(domain + "."), "Target entity must belong to the action domain");
 
     // Never rely on a cached catalog: actions may have disappeared since discovery.
     Map<String, Object> selected =
@@ -96,25 +115,15 @@ final class HomeAssistantActions {
             .orElseThrow(() -> new HomeAssistantException("Action is no longer available"));
     JsonNode metadata = MAPPER.valueToTree(selected.get("metadata"));
     validateData(data, metadata.path("fields"));
+    JsonNode state = read(client.get("/api/states/" + entity), "target state");
+    require(entity.equals(state.path("entity_id").asString("")), "Target entity is not available");
     require(
-        !(metadata.has("target")
-                || metadata.path("fields").path("entity_id").path("required").asBoolean(false))
-            || entity != null,
-        "This action requires an explicit entityId");
-    if (entity != null) {
-      JsonNode state = read(client.get("/api/states/" + entity), "target state");
-      require(
-          entity.equals(state.path("entity_id").asString("")), "Target entity is not available");
-      require(
-          !Set.of("unavailable", "unknown").contains(state.path("state").asString("")),
-          "Target entity is unavailable");
-    }
+        !Set.of("unavailable", "unknown").contains(state.path("state").asString("")),
+        "Target entity is unavailable");
     Map<String, Object> body =
         MAPPER.convertValue(data, new TypeReference<Map<String, Object>>() {});
     body = new LinkedHashMap<>(body);
-    if (entity != null) {
-      body.put("entity_id", entity);
-    }
+    body.put("entity_id", entity);
     try {
       HomeAssistantClient.Response response =
           client.post(
@@ -126,21 +135,43 @@ final class HomeAssistantActions {
           returnResponse ? result.isObject() : result.isArray(),
           "Invalid Home Assistant action response shape");
       // HA's changed-state list may include unrelated changes. Do not expose it as proof.
+      return new AcceptedAction(domain, action, entity, response.statusCode());
+    } catch (HomeAssistantException exception) {
+      throw new HomeAssistantException(
+          exception.getMessage()
+              + "; action outcome may be unknown. Observe state before retrying.");
+    }
+  }
+
+  record AcceptedAction(String domain, String action, String entity, int statusCode) {
+    Map<String, Object> content() {
       return Map.of(
           "domain",
           domain,
           "action",
           action,
           "statusCode",
-          response.statusCode(),
+          statusCode,
           "accepted",
           true,
           "physicalOutcomeVerified",
           false);
-    } catch (HomeAssistantException exception) {
-      throw new HomeAssistantException(
-          exception.getMessage()
-              + "; action outcome may be unknown. Observe state before retrying.");
+    }
+
+    Map<String, Object> evidence() {
+      return Map.of(
+          "version",
+          1,
+          "outcome",
+          "accepted",
+          "summary",
+          "Action: "
+              + domain
+              + "."
+              + action
+              + "\nTarget: "
+              + entity
+              + "\nOther parameters omitted");
     }
   }
 
@@ -150,6 +181,9 @@ final class HomeAssistantActions {
       JsonNode selector = fields.path(key).path("selector");
       JsonNode value = data.get(key);
       require(!value.isNull(), "Service data fields must not be null");
+      require(
+          value.isString() || value.isNumber() || value.isBoolean(),
+          "Service data fields must be scalar values");
       if (selector.has("number")) {
         require(value.isNumber(), "Service data field must be numeric");
         JsonNode limits = selector.path("number");

@@ -74,7 +74,7 @@ final class HomeAssistantProvider implements ZalavaProvider {
                 "additionalProperties",
                 false,
                 "required",
-                List.of("domain", "action"),
+                List.of("domain", "action", "entityId"),
                 "properties",
                 Map.of(
                     "domain", Map.of("type", "string", "pattern", "^[a-z0-9_]{1,128}$"),
@@ -84,7 +84,7 @@ final class HomeAssistantProvider implements ZalavaProvider {
                             "type",
                             "string",
                             "description",
-                            "One explicit live entity ID; required for targeted actions."),
+                            "One explicit live entity ID in the action domain."),
                     "serviceData",
                         Map.of(
                             "type",
@@ -113,8 +113,11 @@ final class HomeAssistantProvider implements ZalavaProvider {
           var actions = new HomeAssistantActions(client).discover();
           yield ZalavaOperationResult.success(Map.of("count", actions.size(), "actions", actions));
         }
-        case EXECUTE ->
-            ZalavaOperationResult.success(new HomeAssistantActions(client).execute(arguments));
+        case EXECUTE -> {
+          var accepted = new HomeAssistantActions(client).execute(arguments);
+          yield new ZalavaOperationResult(
+              true, accepted.content(), Map.of("zalava.executionEvidence", accepted.evidence()));
+        }
         default -> ZalavaOperationResult.failure(Map.of("error", "Unknown tool: " + toolName));
       };
     } catch (HomeAssistantException exception) {
