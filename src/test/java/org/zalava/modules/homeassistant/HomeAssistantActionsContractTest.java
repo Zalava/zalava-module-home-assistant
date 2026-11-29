@@ -127,6 +127,16 @@ class HomeAssistantActionsContractTest {
                 true,
                 "physicalOutcomeVerified",
                 false));
+    assertThat(result.metadata())
+        .containsEntry(
+            "zalava.executionEvidence",
+            Map.of(
+                "version",
+                1,
+                "outcome",
+                "accepted",
+                "summary",
+                "Action: light.turn_on\nTarget: light.room\nOther parameters omitted"));
     assertThat(JSON.readTree(posted.get()))
         .isEqualTo(
             JSON.readTree(
@@ -137,15 +147,16 @@ class HomeAssistantActionsContractTest {
   }
 
   @Test
-  void supportsDocumentedLegacyDiscoveryAndUntargetedActions() {
+  void discoversLegacyActionsButDeniesActionsOutsideTheModulePolicy() {
     catalog.set("[{\"domain\":\"custom\",\"services\":[\"run\"]}]");
     response.set("{\"changed_states\":[],\"service_response\":{}}");
     assertThat(providers.invoke("home-assistant", "home_assistant_actions", Map.of()).success())
         .isTrue();
-    var args = Map.<String, Object>of("domain", "custom", "action", "run", "returnResponse", true);
-    assertThat(invoke(args).success()).isTrue();
-    assertThat(uri.get()).isEqualTo("/api/services/custom/run?return_response");
-    assertThat(posted.get()).isEqualTo("{}");
+    var args =
+        Map.<String, Object>of(
+            "domain", "custom", "action", "run", "entityId", "custom.room", "returnResponse", true);
+    assertFailure(invoke(args), "outside the supported action policy");
+    assertThat(posts).hasValue(0);
   }
 
   @Test
@@ -184,6 +195,7 @@ class HomeAssistantActionsContractTest {
             Map.<String, Object>of("entityId", "all"),
             Map.<String, Object>of("entityId", List.of("light.room")),
             Map.<String, Object>of("entityId", "light.room,light.other"),
+            Map.<String, Object>of("entityId", "switch.room"),
             Map.<String, Object>of("returnResponse", "yes"),
             Map.<String, Object>of("url", "http://other"),
             Map.<String, Object>of("serviceData", List.of()),
@@ -210,6 +222,7 @@ class HomeAssistantActionsContractTest {
     assertFailure(execute(Map.of("transition", "one")), "numeric");
     assertFailure(execute(Map.of("transition", 1, "flash", 1)), "boolean");
     assertFailure(execute(Map.of("transition", 1, "name", 1)), "text");
+    assertFailure(execute(Map.of("transition", 1, "name", Map.of("value", "room"))), "scalar");
     assertFailure(execute(Map.of("transition", 1, "brightness", -1)), "minimum");
     assertFailure(execute(Map.of("transition", 1, "brightness", 256)), "maximum");
     assertFailure(execute(Map.of("transition", 1, "unknown", 1)), "undescribed");
