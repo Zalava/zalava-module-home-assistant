@@ -204,6 +204,9 @@ final class HomeAssistantActions {
       if (selector.has("text")) {
         require(value.isString(), "Service data field must be text");
       }
+      if (selector.has("select")) {
+        validateSelect(value, selector.path("select"));
+      }
     }
     if (fields.isObject()) {
       for (String key : fields.propertyNames()) {
@@ -212,6 +215,24 @@ final class HomeAssistantActions {
         }
       }
     }
+  }
+
+  private static void validateSelect(JsonNode value, JsonNode select) {
+    require(select.isObject(), "Invalid Home Assistant select metadata");
+    require(!select.path("multiple").asBoolean(false), "Multiple select values are unsupported");
+    require(value.isString(), "Service data select field must be text");
+    if (select.path("custom_value").asBoolean(false)) {
+      return;
+    }
+    JsonNode options = select.path("options");
+    require(options.isArray(), "Home Assistant select field has no described options");
+    for (JsonNode option : options) {
+      JsonNode choice = option.isString() ? option : option.path("value");
+      if (value.equals(choice)) {
+        return;
+      }
+    }
+    throw new HomeAssistantException("Service data select field must use a listed option value");
   }
 
   private static JsonNode read(HomeAssistantClient.Response response, String purpose) {

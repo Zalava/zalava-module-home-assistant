@@ -48,6 +48,7 @@ class HomeAssistantActionsContractTest {
   private final AtomicReference<String> catalog = new AtomicReference<>(CATALOG);
   private final AtomicReference<String> state =
       new AtomicReference<>("{\"entity_id\":\"light.room\",\"state\":\"off\"}");
+  private final AtomicReference<String> states = new AtomicReference<>("[]");
   private final AtomicReference<String> response = new AtomicReference<>("[]");
   private final AtomicInteger status = new AtomicInteger(200);
   private final AtomicInteger posts = new AtomicInteger();
@@ -144,6 +145,123 @@ class HomeAssistantActionsContractTest {
     assertThat(uri.get()).isEqualTo("/api/services/light/turn_on");
     assertThat(authorization.get()).isEqualTo("Bearer private-fixture-token");
     assertThat(posts).hasValue(1);
+  }
+
+  @Test
+  void resolvesExactLiveNamesAndPreservesAmbiguousCandidates() {
+    states.set(
+        """
+        [
+          {"entity_id":"light.first","state":"off","attributes":{"friendly_name":"Luz salón"}},
+          {"entity_id":"light.second","state":"unavailable","attributes":{"friendly_name":"Luz salón"}},
+          {"entity_id":"switch.first","state":"on","attributes":{"friendly_name":"Luz salón"}},
+          {"entity_id":"light.other","state":"on","attributes":{"friendly_name":"Luz salón auxiliar"}}
+        ]
+        """);
+    var result = entities(Map.of("domain", "light", "query", " LUZ SALÓN "));
+    assertThat(result.success()).isTrue();
+    assertThat(result.content())
+        .isEqualTo(
+            Map.of(
+                "count",
+                2,
+                "entities",
+                List.of(
+                    Map.of("entityId", "light.first", "state", "off", "friendlyName", "Luz salón"),
+                    Map.of(
+                        "entityId",
+                        "light.second",
+                        "state",
+                        "unavailable",
+                        "friendlyName",
+                        "Luz salón"))));
+    assertThat(entityCount(Map.of("query", "LIGHT.FIRST"))).isEqualTo(1);
+    assertThat(entityCount(Map.of("query", "Luz"))).isEqualTo(0);
+    assertThat(entityCount(Map.of("domain", "switch"))).isEqualTo(1);
+    assertThat(entityCount(Map.of())).isEqualTo(4);
+    states.set("[]");
+    assertThat(entityCount(Map.of("query", "light.first"))).isEqualTo(0);
+    assertThat(posts).hasValue(0);
+  }
+
+  @Test
+  void filtersBeforeApplyingEntityResultLimit() {
+    states.set(
+        "["
+            + String.join(",", Collections.nCopies(500, "{\"entity_id\":\"sensor.test\"}"))
+            + ",{\"entity_id\":\"light.last\"}]");
+    providers.close();
+    providers = kit.providers(configuration(50_000));
+    assertThat(entityCount(Map.of())).isEqualTo(500);
+    assertThat(entities(Map.of("domain", "light")).content())
+        .isEqualTo(
+            Map.of("count", 1, "entities", List.of(Map.of("entityId", "light.last", "state", ""))));
+  }
+
+  @Test
+  void rejectsInvalidEntityFilters() {
+    assertFailure(entities(Map.of("domain", "../light")), "domain filter");
+    assertFailure(entities(Map.of("domain", 1)), "domain filter");
+    assertFailure(entities(Map.of("query", " ")), "Entity query");
+    assertFailure(entities(Map.of("query", "x".repeat(258))), "Entity query");
+    assertFailure(entities(Map.of("query", 1)), "Entity query");
+    assertThat(posts).hasValue(0);
+  }
+
+  @Test
+  void validatesSelectValuesAgainstFreshServiceMetadata() {
+    selectMetadata(
+        """
+        {"options":["auto",{"label":"Quiet","value":"quiet_mode"}]}
+        """);
+    assertFailure(execute(Map.of("effect", "Quiet")), "listed option value");
+    assertFailure(execute(Map.of("effect", 1)), "must be text");
+    assertThat(execute(Map.of("effect", "auto")).success()).isTrue();
+    assertThat(execute(Map.of("effect", "quiet_mode")).success()).isTrue();
+    assertThat(JSON.readTree(posted.get()).path("effect").asString()).isEqualTo("quiet_mode");
+
+    selectMetadata(
+        """
+        {"options":["auto"]}
+        """);
+    assertFailure(execute(Map.of("effect", "quiet_mode")), "listed option value");
+
+    selectMetadata(
+        """
+        {"options":["auto"],"multiple":true}
+        """);
+    assertFailure(execute(Map.of("effect", "auto")), "Multiple select");
+    selectMetadata("{}");
+    assertFailure(execute(Map.of("effect", "auto")), "no described options");
+    selectMetadata("false");
+    assertFailure(execute(Map.of("effect", "auto")), "Invalid Home Assistant select metadata");
+
+    selectMetadata(
+        """
+        {"options":["auto"],"custom_value":true}
+        """);
+    assertThat(execute(Map.of("effect", "custom")).success()).isTrue();
+    assertThat(posts).hasValue(3);
+  }
+
+  private void selectMetadata(String select) {
+    catalog.set(
+        """
+        [{"domain":"light","services":{"turn_on":{"fields":{
+          "effect":{"selector":{"select":%s}}
+        }}}}]
+        """
+            .formatted(select));
+  }
+
+  private int entityCount(Map<String, Object> args) {
+    var result = entities(args);
+    assertThat(result.success()).isTrue();
+    return JSON.valueToTree(result.content()).path("count").asInt();
+  }
+
+  private ZalavaOperationResult entities(Map<String, Object> args) {
+    return providers.invoke("home-assistant", "home_assistant_entities", args);
   }
 
   @Test
@@ -334,6 +452,11 @@ class HomeAssistantActionsContractTest {
     String path = exchange.getRequestURI().getPath();
     if ("/api/services".equals(path)) {
       respond(exchange, 200, catalog.get());
+      return;
+    }
+    if ("/api/states".equals(path)) {
+      assertThat(exchange.getRequestMethod()).isEqualTo("GET");
+      respond(exchange, 200, states.get());
       return;
     }
     if (path.startsWith("/api/states/")) {
