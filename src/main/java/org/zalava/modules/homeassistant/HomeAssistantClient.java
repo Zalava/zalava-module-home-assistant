@@ -116,7 +116,7 @@ final class HomeAssistantClient {
     }
   }
 
-  List<Map<String, Object>> entities(int maximum) {
+  List<Map<String, Object>> entities(int maximum, String domain, String query) {
     Response response = get("/api/states");
     if (!response.ok()) {
       throw new HomeAssistantException(
@@ -133,13 +133,17 @@ final class HomeAssistantClient {
           break;
         }
         String entityId = state.path("entity_id").asString("");
-        if (entityId.isBlank()) {
+        String friendlyName = state.path("attributes").path("friendly_name").asString("");
+        if (entityId.isBlank()
+            || (!domain.isEmpty() && !entityId.startsWith(domain + "."))
+            || (!query.isEmpty()
+                && !entityId.equalsIgnoreCase(query)
+                && !friendlyName.strip().equalsIgnoreCase(query))) {
           continue;
         }
         Map<String, Object> entity = new LinkedHashMap<>();
         entity.put("entityId", entityId);
         entity.put("state", state.path("state").asString(""));
-        String friendlyName = state.path("attributes").path("friendly_name").asString("");
         if (!friendlyName.isBlank()) {
           entity.put("friendlyName", friendlyName);
         }

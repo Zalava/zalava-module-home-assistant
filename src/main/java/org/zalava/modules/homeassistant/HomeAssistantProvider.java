@@ -54,9 +54,22 @@ final class HomeAssistantProvider implements ZalavaProvider {
     return List.of(
         tool(STATUS, "Reports whether the managed Home Assistant API is reachable."),
         tool(VERSION, "Returns the running Home Assistant version."),
-        tool(
+        new ZalavaToolDescriptor(
             ENTITIES,
-            "Lists bounded discovered Home Assistant entities with id, state and friendly name."),
+            "Lists live Home Assistant entity IDs, states and friendly names. Filter by domain or exact name. Ask which entity to use when multiple candidates match.",
+            false,
+            List.of("home"),
+            Map.of(
+                "type",
+                "object",
+                "properties",
+                Map.of(
+                    "domain", Map.of("type", "string", "pattern", "^[a-z0-9_]{1,128}$"),
+                    "query",
+                        Map.of(
+                            "type", "string",
+                            "maxLength", 257,
+                            "description", "Exact entity ID or friendly name, ignoring case.")))),
         tool(
             MANAGED_SERVICE,
             "Returns the digest-pinned managed-service declaration for administrator approval."),
@@ -107,7 +120,7 @@ final class HomeAssistantProvider implements ZalavaProvider {
       return switch (toolName) {
         case STATUS -> status();
         case VERSION -> ZalavaOperationResult.success(Map.of("version", client.version()));
-        case ENTITIES -> entities();
+        case ENTITIES -> entities(arguments);
         case MANAGED_SERVICE -> managedService();
         case ACTIONS -> {
           var actions = new HomeAssistantActions(client).discover();
@@ -131,8 +144,20 @@ final class HomeAssistantProvider implements ZalavaProvider {
         Map.of("statusCode", response.statusCode(), "reachable", response.ok()));
   }
 
-  private ZalavaOperationResult entities() {
-    List<Map<String, Object>> entities = client.entities(MAX_ENTITIES);
+  private ZalavaOperationResult entities(JsonNode arguments) {
+    JsonNode domain = arguments.path("domain");
+    if (!domain.isMissingNode()
+        && (!domain.isString() || !domain.asString().matches("[a-z0-9_]{1,128}"))) {
+      throw new HomeAssistantException("Invalid entity domain filter");
+    }
+    JsonNode query = arguments.path("query");
+    if (!query.isMissingNode()
+        && (!query.isString() || query.asString().length() > 257 || query.asString().isBlank())) {
+      throw new HomeAssistantException(
+          "Entity query must be a nonblank string of at most 257 characters");
+    }
+    List<Map<String, Object>> entities =
+        client.entities(MAX_ENTITIES, domain.asString(""), query.asString("").strip());
     return ZalavaOperationResult.success(Map.of("count", entities.size(), "entities", entities));
   }
 
