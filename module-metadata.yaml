@@ -1,14 +1,14 @@
 schemaVersion: 1
 modules:
   - moduleId: zalava-module-home-assistant
-    version: 0.1.0-alpha.6
+    version: 0.1.0-alpha.7
     displayName: Home Assistant
     description: Bounded Home Assistant status, entity and action discovery, validated action execution and a release-pinned managed-service declaration.
     supportUrl: https://github.com/Zalava/zalava-module-home-assistant
     artifact:
       groupId: org.zalava.modules
       artifactId: zalava-module-home-assistant
-      version: 0.1.0-alpha.6
+      version: 0.1.0-alpha.7
     source:
       repository: https://github.com/Zalava/zalava-module-home-assistant.git
       license: Apache-2.0
