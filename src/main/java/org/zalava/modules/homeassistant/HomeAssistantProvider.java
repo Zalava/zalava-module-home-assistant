@@ -3,6 +3,8 @@ package org.zalava.modules.homeassistant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Predicate;
 import org.zalava.api.InvocationContext;
 import org.zalava.api.ProviderCapabilities;
 import org.zalava.api.ProviderDescriptor;
@@ -56,7 +58,7 @@ final class HomeAssistantProvider implements ZalavaProvider {
         tool(VERSION, "Returns the running Home Assistant version."),
         new ZalavaToolDescriptor(
             ENTITIES,
-            "Lists live Home Assistant entity IDs, states and friendly names. Filter by domain or exact name. Ask which entity to use when multiple candidates match.",
+            "Lists live Home Assistant entity IDs, states and friendly names. Filter by domain, exact entity name or ID, and optionally one area or device. Ask which entity to use when multiple candidates match.",
             false,
             List.of("home"),
             Map.of(
@@ -65,11 +67,9 @@ final class HomeAssistantProvider implements ZalavaProvider {
                 "properties",
                 Map.of(
                     "domain", Map.of("type", "string", "pattern", "^[a-z0-9_]{1,128}$"),
-                    "query",
-                        Map.of(
-                            "type", "string",
-                            "maxLength", 257,
-                            "description", "Exact entity ID or friendly name, ignoring case.")))),
+                    "query", exactFilter("Exact entity ID or friendly name, ignoring case."),
+                    "area", exactFilter("Exact area registry ID or name, ignoring case."),
+                    "device", exactFilter("Exact device registry ID or name, ignoring case.")))),
         tool(
             MANAGED_SERVICE,
             "Returns the digest-pinned managed-service declaration for administrator approval."),
@@ -150,15 +150,39 @@ final class HomeAssistantProvider implements ZalavaProvider {
         && (!domain.isString() || !domain.asString().matches("[a-z0-9_]{1,128}"))) {
       throw new HomeAssistantException("Invalid entity domain filter");
     }
-    JsonNode query = arguments.path("query");
-    if (!query.isMissingNode()
-        && (!query.isString() || query.asString().length() > 257 || query.asString().isBlank())) {
-      throw new HomeAssistantException(
-          "Entity query must be a nonblank string of at most 257 characters");
+    String query = readFilter(arguments, "query", "Entity query");
+    String area = readFilter(arguments, "area", "Area filter");
+    String device = readFilter(arguments, "device", "Device filter");
+    if (!area.isEmpty() && !device.isEmpty()) {
+      throw new HomeAssistantException("Choose one area or device filter");
+    }
+    Predicate<String> inScope = id -> true;
+    if (!area.isEmpty() || !device.isEmpty()) {
+      Set<String> membership =
+          area.isEmpty()
+              ? client.targetEntities(HomeAssistantTargets.Scope.DEVICE, device)
+              : client.targetEntities(HomeAssistantTargets.Scope.AREA, area);
+      inScope = membership::contains;
     }
     List<Map<String, Object>> entities =
-        client.entities(MAX_ENTITIES, domain.asString(""), query.asString("").strip());
+        client.entities(MAX_ENTITIES, domain.asString(""), query, inScope);
     return ZalavaOperationResult.success(Map.of("count", entities.size(), "entities", entities));
+  }
+
+  private static Map<String, Object> exactFilter(String description) {
+    return Map.of("type", "string", "maxLength", 257, "description", description);
+  }
+
+  private static String readFilter(JsonNode arguments, String key, String label) {
+    JsonNode value = arguments.path(key);
+    if (value.isMissingNode()) {
+      return "";
+    }
+    if (!value.isString() || value.asString().length() > 257 || value.asString().isBlank()) {
+      throw new HomeAssistantException(
+          label + " must be a nonblank string of at most 257 characters");
+    }
+    return value.asString().strip();
   }
 
   private ZalavaOperationResult managedService() {

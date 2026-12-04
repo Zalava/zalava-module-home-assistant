@@ -66,6 +66,7 @@ dependencies {
     testImplementation "org.zalava:module-api-test:${moduleApiVersion.get()}"
     testImplementation 'org.junit.jupiter:junit-jupiter:5.12.2'
     testImplementation 'org.assertj:assertj-core:3.27.3'
+    testImplementation 'io.undertow:undertow-core:2.4.3.Final'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 

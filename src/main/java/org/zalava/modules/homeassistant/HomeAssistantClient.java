@@ -12,12 +12,14 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Predicate;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -116,7 +118,16 @@ final class HomeAssistantClient {
     }
   }
 
-  List<Map<String, Object>> entities(int maximum, String domain, String query) {
+  Set<String> targetEntities(HomeAssistantTargets.Scope scope, String query) {
+    URI endpoint = baseUri.resolve("/api/websocket");
+    String scheme = "https".equalsIgnoreCase(endpoint.getScheme()) ? "wss" : "ws";
+    URI websocket = URI.create(scheme + ":" + endpoint.getRawSchemeSpecificPart());
+    return new HomeAssistantTargets(scope, query, token, maxResponseBytes)
+        .read(http, websocket, requestTimeout);
+  }
+
+  List<Map<String, Object>> entities(
+      int maximum, String domain, String query, Predicate<String> inScope) {
     Response response = get("/api/states");
     if (!response.ok()) {
       throw new HomeAssistantException(
@@ -135,6 +146,7 @@ final class HomeAssistantClient {
         String entityId = state.path("entity_id").asString("");
         String friendlyName = state.path("attributes").path("friendly_name").asString("");
         if (entityId.isBlank()
+            || !inScope.test(entityId)
             || (!domain.isEmpty() && !entityId.startsWith(domain + "."))
             || (!query.isEmpty()
                 && !entityId.equalsIgnoreCase(query)
