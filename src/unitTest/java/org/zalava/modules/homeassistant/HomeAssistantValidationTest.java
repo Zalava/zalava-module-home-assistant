@@ -66,4 +66,28 @@ class HomeAssistantValidationTest {
           .hasMessageContaining("revision");
     }
   }
+
+  @Test
+  void matchesAccentsStopWordsPluralsAndSubstrings() {
+    assertThat(HomeAssistantNameMatcher.normalize(null)).isEmpty();
+    assertThat(HomeAssistantNameMatcher.normalize("  \t ")).isEmpty();
+    assertThat(HomeAssistantNameMatcher.normalize("Salón_Techo-2 (Baño)"))
+        .isEqualTo("salon techo 2 bano");
+
+    assertThat(HomeAssistantNameMatcher.exactNormalizedMatch("Salón", "salon")).isTrue();
+    assertThat(HomeAssistantNameMatcher.exactNormalizedMatch("Salón", null)).isFalse();
+    assertThat(HomeAssistantNameMatcher.exactNormalizedMatch("Salón", "salón principal")).isFalse();
+
+    assertThat(HomeAssistantNameMatcher.matchesTokens("Luz salón", "la luz del salón")).isTrue();
+    assertThat(HomeAssistantNameMatcher.matchesTokens("Luz salón", "las luces del salón")).isTrue();
+    assertThat(HomeAssistantNameMatcher.matchesTokens("Lámpara mesa", "lamparas")).isTrue();
+    assertThat(HomeAssistantNameMatcher.matchesTokens("Desk lamp", "lamps")).isTrue();
+    assertThat(HomeAssistantNameMatcher.matchesTokens("Livingroom light", "living")).isTrue();
+    assertThat(HomeAssistantNameMatcher.matchesTokens("La", "la")).isTrue();
+
+    assertThat(HomeAssistantNameMatcher.matchesTokens("xaby", "ab")).isFalse();
+    assertThat(HomeAssistantNameMatcher.matchesTokens("", "luz")).isFalse();
+    assertThat(HomeAssistantNameMatcher.matchesTokens("Luz salón", "")).isFalse();
+    assertThat(HomeAssistantNameMatcher.matchesTokens("Luz salón", "cocina")).isFalse();
+  }
 }

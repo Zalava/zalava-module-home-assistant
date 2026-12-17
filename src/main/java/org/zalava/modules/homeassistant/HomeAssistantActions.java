@@ -2,6 +2,7 @@ package org.zalava.modules.homeassistant;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -13,8 +14,9 @@ import tools.jackson.databind.ObjectMapper;
 /** Live discovery and validation; actor policy and approvals belong to the host. */
 final class HomeAssistantActions {
   private static final ObjectMapper MAPPER = new ObjectMapper();
+  private static final int MAX_BATCH_TARGETS = 10;
   private static final Set<String> ARGUMENTS =
-      Set.of("domain", "action", "entityId", "serviceData", "returnResponse");
+      Set.of("domain", "action", "entityId", "entityIds", "serviceData", "returnResponse");
   private static final Set<String> TARGET_KEYS =
       Set.of("entity_id", "area_id", "device_id", "floor_id", "label_id", "target");
   private static final Map<String, Set<String>> SUPPORTED_ACTIONS =
@@ -39,6 +41,18 @@ final class HomeAssistantActions {
 
   HomeAssistantActions(HomeAssistantClient client) {
     this.client = client;
+  }
+
+  List<Map<String, Object>> discoverSupported(String domainFilter) {
+    return discover().stream()
+        .filter(
+            item -> {
+              String domain = (String) item.get("domain");
+              String action = (String) item.get("action");
+              return SUPPORTED_ACTIONS.getOrDefault(domain, Set.of()).contains(action)
+                  && (domainFilter.isEmpty() || domainFilter.equals(domain));
+            })
+        .toList();
   }
 
   List<Map<String, Object>> discover() {
@@ -93,19 +107,16 @@ final class HomeAssistantActions {
     require(
         MAPPER.writeValueAsBytes(data).length <= 60_000, "Service data exceeds the bounded limit");
     for (String key : data.propertyNames()) {
-      require(!TARGET_KEYS.contains(key), "Use entityId for a single explicit target");
+      require(
+          !TARGET_KEYS.contains(key),
+          "Use entityId or entityIds instead of a single explicit target");
     }
     boolean returnResponse = false;
     if (arguments.has("returnResponse")) {
       require(arguments.get("returnResponse").isBoolean(), "returnResponse must be a boolean");
       returnResponse = arguments.get("returnResponse").asBoolean();
     }
-    JsonNode target = arguments.path("entityId");
-    require(
-        target.isString() && target.asString().matches("[a-z0-9_]{1,128}\\.[a-z0-9_]{1,128}"),
-        "Action requires one explicit entityId");
-    String entity = target.asString();
-    require(entity.startsWith(domain + "."), "Target entity must belong to the action domain");
+    List<String> entities = resolveTargets(arguments, domain);
 
     // Never rely on a cached catalog: actions may have disappeared since discovery.
     Map<String, Object> selected =
@@ -115,15 +126,18 @@ final class HomeAssistantActions {
             .orElseThrow(() -> new HomeAssistantException("Action is no longer available"));
     JsonNode metadata = MAPPER.valueToTree(selected.get("metadata"));
     validateData(data, metadata.path("fields"));
-    JsonNode state = read(client.get("/api/states/" + entity), "target state");
-    require(entity.equals(state.path("entity_id").asString("")), "Target entity is not available");
-    require(
-        !Set.of("unavailable", "unknown").contains(state.path("state").asString("")),
-        "Target entity is unavailable");
+    for (String entity : entities) {
+      JsonNode state = read(client.get("/api/states/" + entity), "target state");
+      require(
+          entity.equals(state.path("entity_id").asString("")), "Target entity is not available");
+      require(
+          !Set.of("unavailable", "unknown").contains(state.path("state").asString("")),
+          "Target entity is unavailable");
+    }
     Map<String, Object> body =
         MAPPER.convertValue(data, new TypeReference<Map<String, Object>>() {});
     body = new LinkedHashMap<>(body);
-    body.put("entity_id", entity);
+    body.put("entity_id", entities.size() == 1 ? entities.getFirst() : entities);
     try {
       HomeAssistantClient.Response response =
           client.post(
@@ -135,7 +149,7 @@ final class HomeAssistantActions {
           returnResponse ? result.isObject() : result.isArray(),
           "Invalid Home Assistant action response shape");
       // HA's changed-state list may include unrelated changes. Do not expose it as proof.
-      return new AcceptedAction(domain, action, entity, response.statusCode());
+      return new AcceptedAction(domain, action, entities, response.statusCode());
     } catch (HomeAssistantException exception) {
       throw new HomeAssistantException(
           exception.getMessage()
@@ -143,7 +157,41 @@ final class HomeAssistantActions {
     }
   }
 
-  record AcceptedAction(String domain, String action, String entity, int statusCode) {
+  private static List<String> resolveTargets(JsonNode arguments, String domain) {
+    boolean hasSingle = arguments.has("entityId");
+    boolean hasPlural = arguments.has("entityIds");
+    require(!(hasSingle && hasPlural), "Provide either entityId or entityIds, not both");
+    require(hasSingle || hasPlural, "Action requires one explicit entityId or an entityIds list");
+    if (hasSingle) {
+      return List.of(
+          validateEntityId(
+              arguments.get("entityId"), domain, "Action requires one explicit entityId"));
+    }
+    JsonNode list = arguments.get("entityIds");
+    require(
+        list.isArray() && !list.isEmpty() && list.size() <= MAX_BATCH_TARGETS,
+        "entityIds must contain 1 to " + MAX_BATCH_TARGETS + " entity IDs");
+    Set<String> seen = new LinkedHashSet<>();
+    for (JsonNode item : list) {
+      String id =
+          validateEntityId(item, domain, "Each entityIds entry must be an explicit entityId");
+      require(seen.add(id), "entityIds must not contain duplicate entity IDs");
+    }
+    return List.copyOf(seen);
+  }
+
+  private static String validateEntityId(JsonNode node, String domain, String message) {
+    require(
+        node != null
+            && node.isString()
+            && node.asString().matches("[a-z0-9_]{1,128}\\.[a-z0-9_]{1,128}"),
+        message);
+    String entity = node.asString();
+    require(entity.startsWith(domain + "."), "Target entity must belong to the action domain");
+    return entity;
+  }
+
+  record AcceptedAction(String domain, String action, List<String> entities, int statusCode) {
     Map<String, Object> content() {
       return Map.of(
           "domain",
@@ -170,7 +218,7 @@ final class HomeAssistantActions {
               + "."
               + action
               + "\nTarget: "
-              + entity
+              + String.join(", ", entities)
               + "\nOther parameters omitted");
     }
   }

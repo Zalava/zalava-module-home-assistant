@@ -248,6 +248,40 @@ class HomeAssistantTargetsContractTest {
   }
 
   @Test
+  void resolvesAreasWithAccentsAliasesTokensAndHelpfulNoMatchErrors() {
+    areas =
+        """
+        [
+          {"area_id":"living_room","name":"Salón","aliases":["Living room","Estancia"]},
+          {"area_id":"master_bedroom","name":"Habitación principal"},
+          {"area_id":"kitchen","name":"Cocina"}
+        ]
+        """;
+    assertThat(entities(Map.of("area", "salon", "domain", "light")).content())
+        .isEqualTo(
+            Map.of(
+                "count",
+                1,
+                "entities",
+                List.of(
+                    Map.of(
+                        "entityId", "light.ceiling", "state", "off", "friendlyName", "Ceiling"))));
+    assertThat(entities(Map.of("area", "estancia")).content().toString()).contains("light.ceiling");
+    assertThat(entities(Map.of("area", "habitacion")).content().toString())
+        .contains("light.ceiling");
+    assertThat(entities(Map.of("device", "Factory name")).content().toString())
+        .contains("light.ceiling");
+
+    assertFailure(
+        entities(Map.of("area", "Garage")),
+        "No Home Assistant area matched. Available areas: Salón, Habitación principal, Cocina.");
+    areas = "[]";
+    assertFailure(
+        entities(Map.of("area", "Garage")),
+        "No Home Assistant area matched. Search by entity name or use a registry ID.");
+  }
+
+  @Test
   void boundsTheWebSocketMessageAndValidatesRegistryShape() {
     areas = "x".repeat(9000);
     assertFailure(entities(Map.of("area", "Salón")), "bounded limit");

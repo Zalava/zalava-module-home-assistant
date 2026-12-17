@@ -6,7 +6,9 @@ import java.net.http.WebSocket;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -188,37 +190,94 @@ final class HomeAssistantTargets implements WebSocket.Listener {
 
   private String matchingId(JsonNode entries) {
     require(entries.isArray(), "Invalid Home Assistant " + scope.label + " registry");
-    Set<String> namesakes = new HashSet<>();
+    String normalizedQuery = HomeAssistantNameMatcher.normalize(query);
+    Set<String> exactMatches = new LinkedHashSet<>();
+    Set<String> aliasMatches = new LinkedHashSet<>();
+    Set<String> tokenMatches = new LinkedHashSet<>();
+    Set<String> available = new LinkedHashSet<>();
     for (JsonNode entry : entries) {
       String id = entry.path(scope.idField).asString("");
       if (!id.matches("[a-z0-9_]{1,128}")) {
         continue;
       }
-      if (id.equalsIgnoreCase(query)) {
+      if (id.equalsIgnoreCase(query)
+          || (!normalizedQuery.isEmpty()
+              && HomeAssistantNameMatcher.normalize(id).equals(normalizedQuery))) {
         return id;
       }
-      String name = entry.path("name").asString("");
-      if (scope == Scope.DEVICE) {
-        String custom = entry.path("name_by_user").asString("");
-        if (!custom.isBlank()) {
-          name = custom;
-        }
+      String primaryName = primaryName(entry);
+      if (available.size() < 20) {
+        available.add(primaryName.isBlank() ? id : primaryName);
       }
-      if (name.strip().equalsIgnoreCase(query)) {
-        namesakes.add(id);
+      List<String> aliases = secondaryNames(entry, primaryName);
+      if (HomeAssistantNameMatcher.exactNormalizedMatch(primaryName, query)) {
+        exactMatches.add(id);
+      } else if (aliases.stream()
+          .anyMatch(alias -> HomeAssistantNameMatcher.exactNormalizedMatch(alias, query))) {
+        aliasMatches.add(id);
+      } else if (HomeAssistantNameMatcher.matchesTokens(primaryName, query)
+          || HomeAssistantNameMatcher.matchesTokens(id, query)
+          || aliases.stream()
+              .anyMatch(alias -> HomeAssistantNameMatcher.matchesTokens(alias, query))) {
+        tokenMatches.add(id);
       }
     }
+    Set<String> winner =
+        !exactMatches.isEmpty()
+            ? exactMatches
+            : !aliasMatches.isEmpty() ? aliasMatches : tokenMatches;
+    require(!winner.isEmpty(), noMatchMessage(available));
     require(
-        !namesakes.isEmpty(),
-        "No Home Assistant "
-            + scope.label
-            + " matched. Search by entity name or use a registry ID.");
-    require(
-        namesakes.size() == 1,
+        winner.size() == 1,
         "Several Home Assistant "
             + scope.label
             + " entries share that name. Search by entity name or use a registry ID.");
-    return namesakes.iterator().next();
+    return winner.iterator().next();
+  }
+
+  private String primaryName(JsonNode entry) {
+    String name = entry.path("name").asString("").strip();
+    if (scope == Scope.DEVICE) {
+      String custom = entry.path("name_by_user").asString("").strip();
+      if (!custom.isBlank()) {
+        return custom;
+      }
+    }
+    return name;
+  }
+
+  private List<String> secondaryNames(JsonNode entry, String primaryName) {
+    List<String> names = new ArrayList<>();
+    if (scope == Scope.DEVICE) {
+      String original = entry.path("name").asString("").strip();
+      if (!original.isBlank() && !original.equals(primaryName)) {
+        names.add(original);
+      }
+    }
+    JsonNode aliases = entry.path("aliases");
+    if (aliases.isArray()) {
+      for (JsonNode alias : aliases) {
+        if (alias.isString() && !alias.asString().isBlank()) {
+          names.add(alias.asString().strip());
+        }
+      }
+    }
+    return names;
+  }
+
+  private String noMatchMessage(Set<String> available) {
+    if (available.isEmpty()) {
+      return "No Home Assistant "
+          + scope.label
+          + " matched. Search by entity name or use a registry ID.";
+    }
+    return "No Home Assistant "
+        + scope.label
+        + " matched. Available "
+        + scope.label
+        + "s: "
+        + String.join(", ", available)
+        + ".";
   }
 
   private static Set<String> entityIds(JsonNode entities) {

@@ -13,6 +13,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -55,6 +56,7 @@ class HomeAssistantActionsContractTest {
   private final AtomicReference<String> posted = new AtomicReference<>();
   private final AtomicReference<String> uri = new AtomicReference<>();
   private final AtomicReference<String> authorization = new AtomicReference<>();
+  private final Map<String, String> stateOverrides = new ConcurrentHashMap<>();
   private volatile boolean stallBody;
   private volatile boolean stallHeaders;
 
@@ -176,7 +178,10 @@ class HomeAssistantActionsContractTest {
                         "friendlyName",
                         "Luz salón"))));
     assertThat(entityCount(Map.of("query", "LIGHT.FIRST"))).isEqualTo(1);
-    assertThat(entityCount(Map.of("query", "Luz"))).isEqualTo(0);
+    assertThat(entityCount(Map.of("query", "Luz"))).isEqualTo(4);
+    assertThat(entityCount(Map.of("domain", "light", "query", "luz del salon"))).isEqualTo(3);
+    assertThat(entityCount(Map.of("domain", "light", "query", "auxiliar"))).isEqualTo(1);
+    assertThat(entityCount(Map.of("query", "inexistente"))).isEqualTo(0);
     assertThat(entityCount(Map.of("domain", "switch"))).isEqualTo(1);
     assertThat(entityCount(Map.of())).isEqualTo(4);
     states.set("[]");
@@ -265,16 +270,108 @@ class HomeAssistantActionsContractTest {
   }
 
   @Test
-  void discoversLegacyActionsButDeniesActionsOutsideTheModulePolicy() {
-    catalog.set("[{\"domain\":\"custom\",\"services\":[\"run\"]}]");
+  void discoversSupportedActionsFilteredByDomainAndDeniesUnsupportedActions() {
+    catalog.set(
+        """
+        [
+          {"domain":"custom","services":["run"]},
+          {"domain":"switch","services":{"turn_on":{},"custom_toggle":{}}},
+          {"domain":"light","services":{"turn_on":{},"flash_custom":{}}}
+        ]
+        """);
     response.set("{\"changed_states\":[],\"service_response\":{}}");
-    assertThat(providers.invoke("home-assistant", "home_assistant_actions", Map.of()).success())
-        .isTrue();
+    var allSupported = providers.invoke("home-assistant", "home_assistant_actions", Map.of());
+    assertThat(allSupported.success()).isTrue();
+    assertThat(JSON.valueToTree(allSupported.content()).path("count").asInt()).isEqualTo(2);
+    var lightOnly =
+        providers.invoke("home-assistant", "home_assistant_actions", Map.of("domain", "light"));
+    assertThat(lightOnly.success()).isTrue();
+    assertThat(JSON.valueToTree(lightOnly.content()).path("count").asInt()).isEqualTo(1);
+    assertThat(lightOnly.content().toString()).contains("light").doesNotContain("switch", "custom");
+    assertFailure(
+        providers.invoke("home-assistant", "home_assistant_actions", Map.of("domain", "../bad")),
+        "domain filter");
     var args =
         Map.<String, Object>of(
             "domain", "custom", "action", "run", "entityId", "custom.room", "returnResponse", true);
     assertFailure(invoke(args), "outside the supported action policy");
     assertThat(posts).hasValue(0);
+  }
+
+  @Test
+  void executesBatchActionWhenPluralEntityIdsAreProvidedAndValidatesInputs() {
+    stateOverrides.put("light.first", "{\"entity_id\":\"light.first\",\"state\":\"off\"}");
+    stateOverrides.put("light.second", "{\"entity_id\":\"light.second\",\"state\":\"off\"}");
+    var result =
+        invoke(
+            Map.of(
+                "domain",
+                "light",
+                "action",
+                "turn_on",
+                "entityIds",
+                List.of("light.first", "light.second"),
+                "serviceData",
+                Map.of("transition", 1)));
+    assertThat(result.success()).isTrue();
+    assertThat(JSON.readTree(posted.get()).path("entity_id"))
+        .isEqualTo(JSON.valueToTree(List.of("light.first", "light.second")));
+    assertThat(result.metadata().get("zalava.executionEvidence").toString())
+        .contains("Target: light.first, light.second");
+
+    assertFailure(
+        invoke(
+            Map.of(
+                "domain",
+                "light",
+                "action",
+                "turn_on",
+                "entityId",
+                "light.first",
+                "entityIds",
+                List.of("light.second"))),
+        "not both");
+    assertFailure(
+        invoke(Map.of("domain", "light", "action", "turn_on", "entityIds", List.of())), "1 to 10");
+    assertFailure(
+        invoke(
+            Map.of(
+                "domain",
+                "light",
+                "action",
+                "turn_on",
+                "entityIds",
+                Collections.nCopies(11, "light.first"))),
+        "1 to 10");
+    assertFailure(
+        invoke(
+            Map.of(
+                "domain",
+                "light",
+                "action",
+                "turn_on",
+                "entityIds",
+                List.of("light.first", "light.first"))),
+        "duplicate");
+    assertFailure(
+        invoke(
+            Map.of("domain", "light", "action", "turn_on", "entityIds", List.of("switch.first"))),
+        "action domain");
+    stateOverrides.put(
+        "light.second", "{\"entity_id\":\"light.second\",\"state\":\"unavailable\"}");
+    assertFailure(
+        invoke(
+            Map.of(
+                "domain",
+                "light",
+                "action",
+                "turn_on",
+                "entityIds",
+                List.of("light.first", "light.second"),
+                "serviceData",
+                Map.of("transition", 1))),
+        "Target entity is unavailable");
+    assertThat(posts).hasValue(1);
   }
 
   @Test
@@ -460,7 +557,8 @@ class HomeAssistantActionsContractTest {
       return;
     }
     if (path.startsWith("/api/states/")) {
-      respond(exchange, 200, state.get());
+      String entityId = path.substring("/api/states/".length());
+      respond(exchange, 200, stateOverrides.getOrDefault(entityId, state.get()));
       return;
     }
     assertThat(exchange.getRequestMethod()).isEqualTo("POST");
