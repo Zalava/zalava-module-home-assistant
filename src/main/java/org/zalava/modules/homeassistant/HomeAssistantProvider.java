@@ -58,7 +58,7 @@ final class HomeAssistantProvider implements ZalavaProvider {
         tool(VERSION, "Returns the running Home Assistant version."),
         new ZalavaToolDescriptor(
             ENTITIES,
-            "Lists live Home Assistant entity IDs, states and friendly names. Filter by domain, exact entity name or ID, and optionally one area or device. Ask which entity to use when multiple candidates match.",
+            "Lists live Home Assistant entity IDs, states and friendly names. Filter by domain and area, device, or query (accent-insensitive and punctuation-tolerant across names and IDs). Prefer area + domain when targeting a room; if area returns no match, retry with domain + query.",
             false,
             List.of("home"),
             Map.of(
@@ -67,18 +67,31 @@ final class HomeAssistantProvider implements ZalavaProvider {
                 "properties",
                 Map.of(
                     "domain", Map.of("type", "string", "pattern", "^[a-z0-9_]{1,128}$"),
-                    "query", exactFilter("Exact entity ID or friendly name, ignoring case."),
-                    "area", exactFilter("Exact area registry ID or name, ignoring case."),
-                    "device", exactFilter("Exact device registry ID or name, ignoring case.")))),
+                    "query",
+                        exactFilter(
+                            "Entity ID or friendly name filter (accent-insensitive; exact match preferred, token match fallback)."),
+                    "area",
+                        exactFilter(
+                            "Area registry ID, name, or alias (accent-insensitive and punctuation-tolerant)."),
+                    "device",
+                        exactFilter(
+                            "Device registry ID, custom name, or name (accent-insensitive and punctuation-tolerant).")))),
         tool(
             MANAGED_SERVICE,
             "Returns the digest-pinned managed-service declaration for administrator approval."),
-        tool(
+        new ZalavaToolDescriptor(
             ACTIONS,
-            "Discovers available actions and parameter metadata. Discovery does not prove target support."),
+            "Lists supported Home Assistant actions (optionally filtered by domain) and parameter metadata. Standard actions are turn_on, turn_off, toggle (plus set_percentage/set_temperature/set_hvac_mode/open_cover/close_cover/stop_cover/set_cover_position/volume_set/volume_up/volume_down/media_play/media_pause/media_stop); call mainly when checking optional parameters. Discovery does not prove target support.",
+            false,
+            List.of("home"),
+            Map.of(
+                "type",
+                "object",
+                "properties",
+                Map.of("domain", Map.of("type", "string", "pattern", "^[a-z0-9_]{1,128}$")))),
         new ZalavaToolDescriptor(
             EXECUTE,
-            "Executes a currently discovered Home Assistant action. Requires host authorization and approval; success does not verify a physical outcome. Never retry an uncertain result without observing state.",
+            "Executes a currently discovered Home Assistant action against one entityId or (for plural commands) up to 10 entityIds. Requires host authorization and approval; success does not verify a physical outcome. Never retry an uncertain result without observing state.",
             true,
             List.of("home"),
             Map.of(
@@ -87,7 +100,7 @@ final class HomeAssistantProvider implements ZalavaProvider {
                 "additionalProperties",
                 false,
                 "required",
-                List.of("domain", "action", "entityId"),
+                List.of("domain", "action"),
                 "properties",
                 Map.of(
                     "domain", Map.of("type", "string", "pattern", "^[a-z0-9_]{1,128}$"),
@@ -98,6 +111,18 @@ final class HomeAssistantProvider implements ZalavaProvider {
                             "string",
                             "description",
                             "One explicit live entity ID in the action domain."),
+                    "entityIds",
+                        Map.of(
+                            "type",
+                            "array",
+                            "minItems",
+                            1,
+                            "maxItems",
+                            10,
+                            "items",
+                            Map.of("type", "string"),
+                            "description",
+                            "Up to 10 explicit live entity IDs in the action domain when acting on a plural request."),
                     "serviceData",
                         Map.of(
                             "type",
@@ -122,10 +147,7 @@ final class HomeAssistantProvider implements ZalavaProvider {
         case VERSION -> ZalavaOperationResult.success(Map.of("version", client.version()));
         case ENTITIES -> entities(arguments);
         case MANAGED_SERVICE -> managedService();
-        case ACTIONS -> {
-          var actions = new HomeAssistantActions(client).discover();
-          yield ZalavaOperationResult.success(Map.of("count", actions.size(), "actions", actions));
-        }
+        case ACTIONS -> actions(arguments);
         case EXECUTE -> {
           var accepted = new HomeAssistantActions(client).execute(arguments);
           yield new ZalavaOperationResult(
@@ -145,11 +167,7 @@ final class HomeAssistantProvider implements ZalavaProvider {
   }
 
   private ZalavaOperationResult entities(JsonNode arguments) {
-    JsonNode domain = arguments.path("domain");
-    if (!domain.isMissingNode()
-        && (!domain.isString() || !domain.asString().matches("[a-z0-9_]{1,128}"))) {
-      throw new HomeAssistantException("Invalid entity domain filter");
-    }
+    String domain = domainFilter(arguments);
     String query = readFilter(arguments, "query", "Entity query");
     String area = readFilter(arguments, "area", "Area filter");
     String device = readFilter(arguments, "device", "Device filter");
@@ -164,9 +182,25 @@ final class HomeAssistantProvider implements ZalavaProvider {
               : client.targetEntities(HomeAssistantTargets.Scope.AREA, area);
       inScope = membership::contains;
     }
-    List<Map<String, Object>> entities =
-        client.entities(MAX_ENTITIES, domain.asString(""), query, inScope);
+    List<Map<String, Object>> entities = client.entities(MAX_ENTITIES, domain, query, inScope);
     return ZalavaOperationResult.success(Map.of("count", entities.size(), "entities", entities));
+  }
+
+  private ZalavaOperationResult actions(JsonNode arguments) {
+    String domain = domainFilter(arguments);
+    var actions = new HomeAssistantActions(client).discoverSupported(domain);
+    return ZalavaOperationResult.success(Map.of("count", actions.size(), "actions", actions));
+  }
+
+  private static String domainFilter(JsonNode arguments) {
+    JsonNode domain = arguments.path("domain");
+    if (domain.isMissingNode()) {
+      return "";
+    }
+    if (!domain.isString() || !domain.asString().matches("[a-z0-9_]{1,128}")) {
+      throw new HomeAssistantException("Invalid entity domain filter");
+    }
+    return domain.asString();
   }
 
   private static Map<String, Object> exactFilter(String description) {

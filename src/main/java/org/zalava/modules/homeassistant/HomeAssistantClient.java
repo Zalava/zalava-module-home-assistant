@@ -138,33 +138,47 @@ final class HomeAssistantClient {
       if (!node.isArray()) {
         throw new HomeAssistantException("Home Assistant states were not a JSON array");
       }
-      List<Map<String, Object>> entities = new ArrayList<>();
+      List<Map<String, Object>> exactMatches = new ArrayList<>();
+      List<Map<String, Object>> tokenMatches = new ArrayList<>();
       for (JsonNode state : node) {
-        if (entities.size() >= maximum) {
-          break;
-        }
         String entityId = state.path("entity_id").asString("");
         String friendlyName = state.path("attributes").path("friendly_name").asString("");
         if (entityId.isBlank()
             || !inScope.test(entityId)
-            || (!domain.isEmpty() && !entityId.startsWith(domain + "."))
-            || (!query.isEmpty()
-                && !entityId.equalsIgnoreCase(query)
-                && !friendlyName.strip().equalsIgnoreCase(query))) {
+            || (!domain.isEmpty() && !entityId.startsWith(domain + "."))) {
           continue;
         }
-        Map<String, Object> entity = new LinkedHashMap<>();
-        entity.put("entityId", entityId);
-        entity.put("state", state.path("state").asString(""));
-        if (!friendlyName.isBlank()) {
-          entity.put("friendlyName", friendlyName);
+        if (query.isEmpty()
+            || entityId.equalsIgnoreCase(query)
+            || HomeAssistantNameMatcher.exactNormalizedMatch(friendlyName, query)
+            || HomeAssistantNameMatcher.exactNormalizedMatch(entityId, query)) {
+          if (exactMatches.size() < maximum) {
+            exactMatches.add(entitySummary(state, entityId, friendlyName));
+          }
+          if (query.isEmpty() && exactMatches.size() >= maximum) {
+            break;
+          }
+        } else if (exactMatches.isEmpty()
+            && tokenMatches.size() < maximum
+            && HomeAssistantNameMatcher.matchesTokens(friendlyName + " " + entityId, query)) {
+          tokenMatches.add(entitySummary(state, entityId, friendlyName));
         }
-        entities.add(entity);
       }
-      return List.copyOf(entities);
+      return exactMatches.isEmpty() ? List.copyOf(tokenMatches) : List.copyOf(exactMatches);
     } catch (JacksonException exception) {
       throw new HomeAssistantException("Home Assistant states were not valid JSON", exception);
     }
+  }
+
+  private static Map<String, Object> entitySummary(
+      JsonNode state, String entityId, String friendlyName) {
+    Map<String, Object> entity = new LinkedHashMap<>();
+    entity.put("entityId", entityId);
+    entity.put("state", state.path("state").asString(""));
+    if (!friendlyName.isBlank()) {
+      entity.put("friendlyName", friendlyName);
+    }
+    return entity;
   }
 
   private static final class BoundedBody implements HttpResponse.BodySubscriber<byte[]> {
