@@ -13,6 +13,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
@@ -126,7 +127,16 @@ final class HomeAssistantClient {
         .read(http, websocket, requestTimeout);
   }
 
+  private static final int MAX_OTHER_DOMAINS = 10;
+
+  record EntitySearchResult(List<Map<String, Object>> entities, List<String> otherDomains) {}
+
   List<Map<String, Object>> entities(
+      int maximum, String domain, String query, Predicate<String> inScope) {
+    return searchEntities(maximum, domain, query, inScope).entities();
+  }
+
+  EntitySearchResult searchEntities(
       int maximum, String domain, String query, Predicate<String> inScope) {
     Response response = get("/api/states");
     if (!response.ok()) {
@@ -140,12 +150,26 @@ final class HomeAssistantClient {
       }
       List<Map<String, Object>> exactMatches = new ArrayList<>();
       List<Map<String, Object>> tokenMatches = new ArrayList<>();
+      Set<String> otherDomains = new TreeSet<>();
       for (JsonNode state : node) {
         String entityId = state.path("entity_id").asString("");
         String friendlyName = state.path("attributes").path("friendly_name").asString("");
-        if (entityId.isBlank()
-            || !inScope.test(entityId)
-            || (!domain.isEmpty() && !entityId.startsWith(domain + "."))) {
+        if (entityId.isBlank() || !inScope.test(entityId)) {
+          continue;
+        }
+        if (!domain.isEmpty() && !entityId.startsWith(domain + ".")) {
+          if (otherDomains.size() < MAX_OTHER_DOMAINS) {
+            int dot = entityId.indexOf('.');
+            if (dot > 0
+                && (query.isEmpty()
+                    || entityId.equalsIgnoreCase(query)
+                    || HomeAssistantNameMatcher.exactNormalizedMatch(friendlyName, query)
+                    || HomeAssistantNameMatcher.exactNormalizedMatch(entityId, query)
+                    || HomeAssistantNameMatcher.matchesTokens(
+                        friendlyName + " " + entityId, query))) {
+              otherDomains.add(entityId.substring(0, dot));
+            }
+          }
           continue;
         }
         if (query.isEmpty()
@@ -164,7 +188,25 @@ final class HomeAssistantClient {
           tokenMatches.add(entitySummary(state, entityId, friendlyName));
         }
       }
-      return exactMatches.isEmpty() ? List.copyOf(tokenMatches) : List.copyOf(exactMatches);
+      List<Map<String, Object>> matches =
+          exactMatches.isEmpty() ? List.copyOf(tokenMatches) : List.copyOf(exactMatches);
+      if (!matches.isEmpty() || domain.isEmpty()) {
+        return new EntitySearchResult(matches, List.of());
+      }
+      // If query-scoped search found no other domains, fall back to domains present in scope.
+      if (otherDomains.isEmpty() && !query.isEmpty()) {
+        for (JsonNode state : node) {
+          String entityId = state.path("entity_id").asString("");
+          if (entityId.isBlank() || !inScope.test(entityId) || entityId.startsWith(domain + ".")) {
+            continue;
+          }
+          int dot = entityId.indexOf('.');
+          if (dot > 0 && otherDomains.size() < MAX_OTHER_DOMAINS) {
+            otherDomains.add(entityId.substring(0, dot));
+          }
+        }
+      }
+      return new EntitySearchResult(matches, List.copyOf(otherDomains));
     } catch (JacksonException exception) {
       throw new HomeAssistantException("Home Assistant states were not valid JSON", exception);
     }
