@@ -3,6 +3,32 @@
   "moduleId": "zalava-module-home-assistant",
   "releases": [
     {
+      "version": "0.1.0-alpha.8",
+      "releaseTag": "v0.1.0-alpha.8",
+      "artifact": {
+        "groupId": "org.zalava.modules",
+        "artifactId": "zalava-module-home-assistant",
+        "version": "0.1.0-alpha.8",
+        "sha256": "e201e3e1c12f58bddc0ec242cd62c968480d501324c5893832d40a2cf090d84b",
+        "type": "github-release-assets",
+        "repositoryUri": "https://github.com/Zalava/zalava-module-home-assistant",
+        "releaseTag": "v0.1.0-alpha.8",
+        "assetName": "zalava-module-home-assistant-0.1.0-alpha.8.jar"
+      },
+      "artifactBundle": false,
+      "source": {
+        "repository": "https://github.com/Zalava/zalava-module-home-assistant.git",
+        "revision": "e6712ed191b57c780ff516031e4ece4f3453cc73",
+        "license": "Apache-2.0"
+      },
+      "compatibility": {
+        "zalavaRuntime": ">=1.0.0 <2.0.0"
+      },
+      "security": {
+        "permissions": []
+      }
+    },
+    {
       "version": "0.1.0-alpha.7",
       "releaseTag": "v0.1.0-alpha.7",
       "artifact": {
