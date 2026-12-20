@@ -10,6 +10,7 @@ import io.undertow.websockets.core.WebSocketChannel;
 import io.undertow.websockets.core.WebSockets;
 import java.net.InetSocketAddress;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -288,6 +289,36 @@ class HomeAssistantTargetsContractTest {
     areas = "{}";
     assertFailure(entities(Map.of("area", "Salón")), "Invalid Home Assistant area registry");
     assertThat(stateRequests).hasValue(0);
+  }
+
+  @Test
+  void hintsOtherDomainsInOneStatesReadAndTreatsNullFiltersAsOmitted() {
+    membership =
+        """
+        {"id":2,"type":"result","success":true,"result":{"referenced_entities":["switch.plug"]}}
+        """;
+    var hinted = entities(Map.of("area", "Salón", "domain", "light"));
+    assertThat(hinted.success()).isTrue();
+    @SuppressWarnings("unchecked")
+    Map<String, Object> hintedContent = (Map<String, Object>) hinted.content();
+    assertThat(hintedContent.get("count")).isEqualTo(0);
+    assertThat(hintedContent.get("entities")).isEqualTo(List.of());
+    assertThat(hintedContent.get("otherDomains")).isEqualTo(List.of("switch"));
+    assertThat(String.valueOf(hintedContent.get("hint"))).contains("switch", "light");
+    assertThat(stateRequests).hasValue(1);
+
+    Map<String, Object> withNulls = new HashMap<>();
+    withNulls.put("area", "Salón");
+    withNulls.put("domain", null);
+    withNulls.put("query", null);
+    var broadened = entities(withNulls);
+    assertThat(broadened.success()).isTrue();
+    assertThat(broadened.content())
+        .isEqualTo(
+            Map.of(
+                "count", 1, "entities", List.of(Map.of("entityId", "switch.plug", "state", "on"))));
+    assertThat(stateRequests).hasValue(2);
+    assertFailure(entities(Map.of("area", "")), "Area filter");
   }
 
   private ZalavaOperationResult entities(Map<String, Object> arguments) {

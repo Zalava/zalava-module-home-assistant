@@ -25,15 +25,13 @@ final class HomeAssistantProvider implements ZalavaProvider {
   private static final String EXECUTE = "home_assistant_execute_action";
   private static final int MAX_ENTITIES = 500;
   private static final String USAGE_GUIDANCE =
-      "To control devices, call home_assistant_entities first with domain and area (for rooms) or"
-          + " domain and query (if area returns empty) to get live entity IDs. Execute standard"
+      "Call home_assistant_entities first with domain and area (or query). If empty, retry without"
+          + " domain or with returned otherDomains (e.g., lamps on switch plugs). Execute standard"
           + " actions (turn_on, turn_off, toggle, open_cover, close_cover, set_temperature,"
-          + " volume_set) directly with home_assistant_execute_action; call"
-          + " home_assistant_actions only when optional serviceData parameters are unclear."
-          + " Act immediately on a single match; for multiple matches, use entityIds (up to 10)"
-          + " in one call only when the user's request is plural, otherwise ask which device"
-          + " (or all) before acting. Never retry an uncertain action without re-checking state"
-          + " via home_assistant_entities.";
+          + " volume_set) directly via home_assistant_execute_action; call home_assistant_actions"
+          + " only for unclear serviceData. Act on a single match; use entityIds (up to 10) only"
+          + " for plural requests, else ask first. Re-check state before retrying uncertain"
+          + " actions.";
 
   private final HomeAssistantClient client;
   private final String instanceScope;
@@ -74,7 +72,7 @@ final class HomeAssistantProvider implements ZalavaProvider {
         tool(VERSION, "Returns the running Home Assistant version."),
         new ZalavaToolDescriptor(
             ENTITIES,
-            "Lists live Home Assistant entity IDs, states and friendly names. Filter by domain and area, device, or query (accent-insensitive and punctuation-tolerant across names and IDs). Prefer area + domain when targeting a room; if area returns no match, retry with domain + query.",
+            "Lists live Home Assistant entity IDs, states and friendly names. Filter by domain and area, device, or query (accent-insensitive and punctuation-tolerant across names and IDs). Prefer area + domain when targeting a room; if a domain filter returns no match (e.g., a lamp on a switch smart plug), retry without domain or using the returned otherDomains.",
             false,
             List.of("home"),
             Map.of(
@@ -198,7 +196,26 @@ final class HomeAssistantProvider implements ZalavaProvider {
               : client.targetEntities(HomeAssistantTargets.Scope.AREA, area);
       inScope = membership::contains;
     }
-    List<Map<String, Object>> entities = client.entities(MAX_ENTITIES, domain, query, inScope);
+    HomeAssistantClient.EntitySearchResult result =
+        client.searchEntities(MAX_ENTITIES, domain, query, inScope);
+    List<Map<String, Object>> entities = result.entities();
+    if (entities.isEmpty() && !domain.isEmpty() && !result.otherDomains().isEmpty()) {
+      String domains = String.join(", ", result.otherDomains());
+      return ZalavaOperationResult.success(
+          Map.of(
+              "count",
+              0,
+              "entities",
+              List.of(),
+              "otherDomains",
+              result.otherDomains(),
+              "hint",
+              "No entities matched domain '"
+                  + domain
+                  + "' for this filter. Other available domains here: "
+                  + domains
+                  + ". Retry without domain or with one of those domains."));
+    }
     return ZalavaOperationResult.success(Map.of("count", entities.size(), "entities", entities));
   }
 
@@ -210,7 +227,7 @@ final class HomeAssistantProvider implements ZalavaProvider {
 
   private static String domainFilter(JsonNode arguments) {
     JsonNode domain = arguments.path("domain");
-    if (domain.isMissingNode()) {
+    if (domain.isMissingNode() || domain.isNull()) {
       return "";
     }
     if (!domain.isString() || !domain.asString().matches("[a-z0-9_]{1,128}")) {
@@ -225,7 +242,7 @@ final class HomeAssistantProvider implements ZalavaProvider {
 
   private static String readFilter(JsonNode arguments, String key, String label) {
     JsonNode value = arguments.path(key);
-    if (value.isMissingNode()) {
+    if (value.isMissingNode() || value.isNull()) {
       return "";
     }
     if (!value.isString() || value.asString().length() > 257 || value.asString().isBlank()) {
