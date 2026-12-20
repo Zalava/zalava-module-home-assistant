@@ -3,6 +3,7 @@ package org.zalava.modules.homeassistant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Predicate;
 import org.zalava.api.InvocationContext;
@@ -23,6 +24,16 @@ final class HomeAssistantProvider implements ZalavaProvider {
   private static final String ACTIONS = "home_assistant_actions";
   private static final String EXECUTE = "home_assistant_execute_action";
   private static final int MAX_ENTITIES = 500;
+  private static final String USAGE_GUIDANCE =
+      "To control devices, call home_assistant_entities first with domain and area (for rooms) or"
+          + " domain and query (if area returns empty) to get live entity IDs. Execute standard"
+          + " actions (turn_on, turn_off, toggle, open_cover, close_cover, set_temperature,"
+          + " volume_set) directly with home_assistant_execute_action; call"
+          + " home_assistant_actions only when optional serviceData parameters are unclear."
+          + " Act immediately on a single match; for multiple matches, use entityIds (up to 10)"
+          + " in one call only when the user's request is plural, otherwise ask which device"
+          + " (or all) before acting. Never retry an uncertain action without re-checking state"
+          + " via home_assistant_entities.";
 
   private final HomeAssistantClient client;
   private final String instanceScope;
@@ -49,6 +60,11 @@ final class HomeAssistantProvider implements ZalavaProvider {
   @Override
   public ProviderCapabilities capabilities() {
     return descriptor().capabilities();
+  }
+
+  @Override
+  public Optional<String> usageGuidance() {
+    return Optional.of(USAGE_GUIDANCE);
   }
 
   @Override

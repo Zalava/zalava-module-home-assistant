@@ -121,6 +121,18 @@ class HomeAssistantZalavaModuleTest {
           .filteredOn(ZalavaToolDescriptor::sideEffecting)
           .extracting(ZalavaToolDescriptor::name)
           .containsExactly("home_assistant_execute_action");
+      assertThat(provider.usageGuidance())
+          .isPresent()
+          .get()
+          .satisfies(
+              guidance -> {
+                assertThat(guidance).isNotBlank();
+                assertThat(guidance.length())
+                    .isLessThanOrEqualTo(ZalavaProvider.MAX_USAGE_GUIDANCE_CHARS);
+                assertThat(guidance)
+                    .contains(
+                        "home_assistant_entities", "home_assistant_execute_action", "entityIds");
+              });
     }
   }
 
